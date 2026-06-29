@@ -1,0 +1,356 @@
+
+After starting to learn Linux Privilege Escalation, I realized it's less about memorizing exploits and more about following a consistent enumeration process. Most privilege escalation paths come from simple misconfigurations that administrators accidentally leave behind.
+
+This repository contains my notes and methodology for approaching a Linux machine after getting an initial shell.
+
+---
+
+# Step 1 - Understand the System
+
+Before trying any exploits, collect basic information about the machine.
+
+Questions to answer:
+
+* Who am I?
+* What groups am I in?
+* What Linux distribution is this?
+* What kernel version is running?
+* Is this a server or a workstation?
+* What services are running?
+
+Useful commands:
+
+```bash
+whoami
+id
+hostname
+uname -a
+cat /etc/os-release
+ps aux
+ip a
+ss -tulpn
+```
+
+The information you gather here determines what you should look for next.
+
+---
+
+# Step 2 - Check Sudo Permissions
+
+This is always my first check because it's often the fastest way to become root.
+
+```bash
+sudo -l
+```
+
+Things to look for:
+
+* NOPASSWD
+* Programs you can execute as root
+* `env_keep+=LD_PRELOAD`
+
+If I find an interesting binary, I immediately check it on **GTFOBins**.
+
+[https://gtfobins.github.io](https://gtfobins.github.io)
+
+Many binaries such as:
+
+* vim
+* nano
+* find
+* less
+* bash
+* tar
+
+can be abused if they can be executed with sudo.
+
+---
+
+# Step 3 - Search for SUID Binaries
+
+SUID binaries execute with the permissions of their owner instead of the current user.
+
+Enumerate them with:
+
+```bash
+find / -type f -perm -4000 2>/dev/null
+```
+
+I pay special attention to binaries located in unusual directories like:
+
+```
+/opt
+/usr/local/bin
+/home
+```
+
+Standard binaries like `/usr/bin/passwd` are expected.
+
+Custom SUID binaries deserve much more attention because they are often written by developers and may contain vulnerabilities.
+
+Again, every interesting binary gets checked against GTFOBins.
+
+---
+
+# Step 4 - Check Linux Capabilities
+
+Capabilities provide specific privileges without giving full root access.
+
+Enumerate them with:
+
+```bash
+getcap -r / 2>/dev/null
+```
+
+The capability I care about the most is:
+
+```
+cap_setuid
+```
+
+This allows a binary to change its UID to root.
+
+Networking capabilities like:
+
+```
+cap_net_raw
+cap_net_admin
+```
+
+are usually not useful for privilege escalation unless the challenge specifically involves networking.
+
+---
+
+# Step 5 - Look for Cron Jobs
+
+Cron jobs execute commands automatically.
+
+System-wide cron jobs are stored in:
+
+```bash
+cat /etc/crontab
+```
+
+Also check:
+
+```
+/etc/cron.d/
+/etc/cron.hourly/
+/etc/cron.daily/
+/etc/cron.weekly/
+/etc/cron.monthly/
+```
+
+Things I look for:
+
+* Scripts executed as root
+* Writable scripts
+* Missing scripts
+* Relative paths
+
+Example:
+
+```
+* * * * * root /opt/scripts/backup.sh
+```
+
+If `backup.sh` is writable, modifying it means my commands will execute as root.
+
+---
+
+# Step 6 - Check PATH Hijacking
+
+Some SUID programs execute commands without specifying their full path.
+
+Example:
+
+```c
+system("backup");
+```
+
+instead of
+
+```c
+system("/usr/bin/backup");
+```
+
+If I can place my own executable named `backup` earlier in `$PATH`, the SUID program will execute mine instead.
+
+Check:
+
+```bash
+echo $PATH
+```
+
+Find writable directories:
+
+```bash
+find / -type d -writable 2>/dev/null
+```
+
+---
+
+# Step 7 - Search for Credentials
+
+A surprising number of machines store passwords in plain text.
+
+Interesting locations:
+
+```
+.bash_history
+.history
+.ssh/
+authorized_keys
+id_rsa
+.env
+config.php
+wp-config.php
+database.yml
+```
+
+Useful searches:
+
+```bash
+grep -Ri password /
+find / -iname "*pass*" 2>/dev/null
+```
+
+---
+
+# Step 8 - Check Writable Files
+
+World-writable files can become dangerous if they are executed by privileged processes.
+
+Find them with:
+
+```bash
+find / -perm -0002 -type f 2>/dev/null
+```
+
+Interesting examples:
+
+* backup scripts
+* service files
+* configuration files
+
+A writable file alone is not enough.
+
+A writable file executed by root is where privilege escalation happens.
+
+---
+
+# Step 9 - Check Services
+
+List running services.
+
+```bash
+systemctl list-units
+ps aux
+```
+
+Questions:
+
+* Which services run as root?
+* Can I modify their configuration?
+* Is the executable writable?
+
+Misconfigured services are a common privilege escalation vector.
+
+---
+
+# Step 10 - Check NFS Shares
+
+Sometimes servers expose writable NFS shares.
+
+View exports:
+
+```bash
+cat /etc/exports
+```
+
+Or remotely:
+
+```bash
+showmount -e TARGET_IP
+```
+
+The option that matters is:
+
+```
+no_root_squash
+```
+
+Normally, root becomes `nfsnobody`.
+
+With `no_root_squash`, files created as root on the client remain owned by root on the server.
+
+If the share allows it, this can lead to privilege escalation using a SUID executable.
+
+---
+
+# My Enumeration Order
+
+This is the order I follow during CTFs and labs:
+
+```
+1. sudo -l
+
+2. SUID binaries
+
+3. Linux Capabilities
+
+4. Cron Jobs
+
+5. PATH Hijacking
+
+6. Writable Files
+
+7. Credentials
+
+8. Services
+
+9. NFS
+
+10. Network Enumeration
+```
+
+Starting with the easiest and most common techniques saves time before moving to more advanced methods.
+
+---
+
+# Useful Enumeration Commands
+
+```bash
+whoami
+id
+hostname
+uname -a
+
+sudo -l
+
+find / -type f -perm -4000 2>/dev/null
+
+getcap -r / 2>/dev/null
+
+cat /etc/crontab
+
+echo $PATH
+
+find / -type d -writable 2>/dev/null
+
+find / -perm -0002 -type f 2>/dev/null
+
+cat /etc/exports
+
+ps aux
+
+ss -tulpn
+```
+
+---
+
+# Final Notes
+
+One thing I learned while studying privilege escalation is that **enumeration is far more important than exploitation**. Most privilege escalation paths aren't hidden behind advanced exploits—they come from small configuration mistakes such as writable scripts, misconfigured sudo rules, forgotten SUID binaries, or exposed credentials.
+
+The better your enumeration, the easier privilege escalation becomes. I try to follow the same methodology on every Linux machine so I don't miss obvious opportunities.
